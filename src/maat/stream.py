@@ -33,15 +33,15 @@ class Batch:
     probe_unit_ids: np.ndarray
     probe_slots: np.ndarray
     digest: int
+    bg_digest: int = 0
 
 
 class BatchStream:
-    """Deterministic batch for (step, inclusion row); identical background across the fleet.
+    """Deterministic batches for one inclusion row.
 
-    Global row r of step s is background chunk perm[s * B + r], unless a probe slot owns (s, r).
-    The chunk set is fixed by CORPUS_SEED; data_seed only permutes its order.
-    Owned slots hold the unit's row if included in this run, otherwise filler row `slot`.
-    """
+    Row r of step s is background chunk perm[s * B + r] unless a probe slot owns (s, r); an owned slot
+    holds the unit's row if included, else filler row `slot`. data_seed permutes a fixed chunk set.
+    digest hashes the full batch; bg_digest hashes it with probe-owned rows zeroed."""
 
     def __init__(self, corpus: Corpus, schedule: Schedule, unit_rows: np.ndarray, inclusion_row: int, data_seed: int, rank: int = 0, world: int = 1, prefetch: int = 4):
         self.corpus, self.schedule, self.unit_rows = corpus, schedule, unit_rows
@@ -70,12 +70,17 @@ class BatchStream:
         rows[r[~inc]] = self.corpus.filler[sl[~inc]]
         return rows, r[inc], u[inc], sl[inc]
 
+    def background_digest(self, step: int, rows: np.ndarray) -> int:
+        bg = rows.copy()
+        bg[self.schedule.slots_at(step)["row"].to_numpy()] = 0
+        return xxhash.xxh64_intdigest(bg.tobytes())
+
     def get(self, step: int) -> Batch:
         rows, pr, pu, ps = self.global_batch(step)
         digest = xxhash.xxh64_intdigest(rows.tobytes())
         lo, hi = self.rank * self.local, (self.rank + 1) * self.local
         mine = (pr >= lo) & (pr < hi)
-        return Batch(step, torch.from_numpy(rows[lo:hi].astype(np.int64)), pr[mine] - lo, pu[mine], ps[mine], digest)
+        return Batch(step, torch.from_numpy(rows[lo:hi].astype(np.int64)), pr[mine] - lo, pu[mine], ps[mine], digest, self.background_digest(step, rows))
 
     def iterate(self, start: int, stop: int):
         q: queue.Queue = queue.Queue(self.prefetch)

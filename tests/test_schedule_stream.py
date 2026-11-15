@@ -125,3 +125,26 @@ def test_data_seed_changes_order_not_content(tiny_probe):
     rows = unit_token_rows(c, s, 500, 0)
     a, b = BatchStream(c, s, rows, 0, data_seed=0), BatchStream(c, s, rows, 0, data_seed=1)
     assert sorted(a.perm.tolist()) == sorted(b.perm.tolist()) and (a.perm != b.perm).any()
+
+
+def test_background_digest_matches_within_stratum(tiny_probe):
+    c = fake_corpus()
+    s = build_schedule(tiny_probe, STEPS, B, len(c.probe))
+    rows = unit_token_rows(c, s, 500, 0)
+    a, b = BatchStream(c, s, rows, 0, 0), BatchStream(c, s, rows, 1, 0)
+    full_differs = 0
+    for step in range(STEPS):
+        ba, bb = a.get(step), b.get(step)
+        assert ba.bg_digest == bb.bg_digest
+        full_differs += ba.digest != bb.digest
+    assert full_differs > 0
+    assert BatchStream(c, s, rows, 0, 1).get(0).bg_digest != a.get(0).bg_digest
+
+
+def test_fingerprint_covers_focal_plan_and_grid(tiny_probe):
+    from maat.config import replace
+
+    base = build_schedule(tiny_probe, STEPS, B, 200).fingerprint()
+    assert build_schedule(replace(tiny_probe, focal_lags=(-1, 0, 1, 2, 4, 8)), STEPS, B, 200).fingerprint() != base
+    assert build_schedule(replace(tiny_probe, grid_every=7), STEPS, B, 200).fingerprint() != base
+    assert build_schedule(tiny_probe, STEPS, B, 200).fingerprint() == base

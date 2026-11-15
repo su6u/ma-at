@@ -316,7 +316,7 @@ def train(cfg: RunConfig) -> dict:
 
         if master:
             loss_v, gn_v = float(mean_loss), float(gn)
-            store.append("steps", pd.DataFrame({"step": [s], "lr": [lr], "loss": [loss_v], "grad_norm": [gn_v], "digest": [np.uint64(batch.digest)]}))
+            store.append("steps", pd.DataFrame({"step": [s], "lr": [lr], "loss": [loss_v], "grad_norm": [gn_v], "digest": [np.uint64(batch.digest)], "bg_digest": [np.uint64(batch.bg_digest)]}))
             for name, x in (("loss", loss_v), ("grad_norm", gn_v)):
                 z = spikes(name, x)
                 if z is not None:
