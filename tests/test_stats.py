@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from maat.stats import auc, holm, mean_ci, mutual_information_bits, tpr_at_fpr
 
@@ -56,3 +57,16 @@ def test_mi_corrected_removes_small_sample_bias():
     assert mi_corrected(t, t)["mi_corrected"] < 0.2
     assert mi_coarse(t, t, 2400)["mi_coarse_frac"] > 0.8
     assert abs(mi_coarse(rng.integers(0, 2400, 154), t, 2400)["mi_coarse"]) < 0.2
+
+
+def test_auc_ci_delong():
+    from maat.stats import auc_ci
+
+    rng = np.random.default_rng(0)
+    a, lo, hi = auc_ci(rng.normal(0, 1, 400), rng.normal(0, 1, 400))
+    assert lo < 0.5 < hi and lo < a < hi
+    a, lo, hi = auc_ci(rng.normal(1, 1, 400), rng.normal(0, 1, 400))
+    assert 0.5 < lo < a < hi
+    boots = [auc_ci(*(rng.normal(m, 1, 200) for m in (0.5, 0)))[0] for _ in range(300)]
+    _, lo, hi = auc_ci(rng.normal(0.5, 1, 200), rng.normal(0, 1, 200))
+    assert (hi - lo) / 3.92 == pytest.approx(np.std(boots), rel=0.25)

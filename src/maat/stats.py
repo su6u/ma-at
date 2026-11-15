@@ -34,8 +34,7 @@ def cluster_bootstrap(values: np.ndarray, fn: Callable[[np.ndarray], float], clu
 
 
 def equivalence(values: np.ndarray, margin: float, clusters: np.ndarray | None = None, alpha: float = 0.05, n: int = 2000, seed: int = 0) -> dict:
-    """TOST (Lakens 2017) on the mean: equivalent iff the (1 - 2 alpha) bootstrap CI lies inside [-margin, margin].
-    p_tost is the larger of the two one-sided bootstrap p-values."""
+    """TOST on the mean: equivalent iff the (1 - 2 alpha) bootstrap CI lies inside (-margin, margin)."""
     est, boots = bootstrap_dist(np.asarray(values, dtype=np.float64), np.nanmean, clusters, n, seed)
     lo, hi = np.nanquantile(boots, [alpha, 1 - alpha])
     p = max(float(np.nanmean(boots <= -margin)), float(np.nanmean(boots >= margin)))
@@ -55,6 +54,28 @@ def auc(pos: np.ndarray, neg: np.ndarray) -> float:
     return float((r[: len(pos)].sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg)))
 
 
+def auc_delong(pos: np.ndarray, neg: np.ndarray) -> tuple[float, float]:
+    """AUC and its DeLong standard error."""
+    pos, neg = np.asarray(pos, float), np.asarray(neg, float)
+    m, n = len(pos), len(neg)
+    a = auc(pos, neg)
+    if m < 2 or n < 2:
+        return a, float("nan")
+    tz = sps.rankdata(np.concatenate([pos, neg]))
+    v10 = (tz[:m] - sps.rankdata(pos)) / n
+    v01 = 1 - (tz[m:] - sps.rankdata(neg)) / m
+    return a, float(np.sqrt(v10.var(ddof=1) / m + v01.var(ddof=1) / n))
+
+
+def auc_ci(pos: np.ndarray, neg: np.ndarray, alpha: float = 0.05) -> tuple[float, float, float]:
+    """AUC with a DeLong normal-approximation CI, clipped to [0, 1]."""
+    a, se = auc_delong(pos, neg)
+    if not np.isfinite(se):
+        return a, float("nan"), float("nan")
+    z = sps.norm.ppf(1 - alpha / 2)
+    return a, float(max(0.0, a - z * se)), float(min(1.0, a + z * se))
+
+
 def roc(pos: np.ndarray, neg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     scores = np.concatenate([pos, neg])
     labels = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])
@@ -64,7 +85,7 @@ def roc(pos: np.ndarray, neg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def tpr_at_fpr(pos: np.ndarray, neg: np.ndarray, fpr: float) -> float:
-    """TPR at the largest threshold with FPR <= fpr (Carlini et al. 2022 low-FPR reporting)."""
+    """TPR at the largest threshold with FPR <= fpr."""
     if len(neg) * fpr < 1:
         return float("nan")
     f, t = roc(np.asarray(pos, float), np.asarray(neg, float))
@@ -72,7 +93,7 @@ def tpr_at_fpr(pos: np.ndarray, neg: np.ndarray, fpr: float) -> float:
 
 
 def mutual_information_bits(a: np.ndarray, b: np.ndarray) -> float:
-    """Plug-in MI between two discrete label arrays with Miller-Madow bias correction."""
+    """MI in bits between two discrete label arrays, from Miller-Madow-corrected entropies."""
     a, b = np.unique(a, return_inverse=True)[1], np.unique(b, return_inverse=True)[1]
     n = len(a)
     joint = np.zeros((a.max() + 1, b.max() + 1))
