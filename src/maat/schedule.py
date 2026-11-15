@@ -1,14 +1,10 @@
-"""Exposure schedule shared by every run of an experiment.
+"""Exposure schedule shared by all runs of an experiment.
 
-Each probe unit owns fixed (step, row) slots. Run k trains on the unit iff inclusion[k, u];
-otherwise the slot holds a filler row. Runs are split into contiguous seed strata (run k is in
-stratum k * strata // fleet_size); inclusion is balanced within every stratum, so in-vs-out
-contrasts can be formed inside one training trajectory and replicated across trajectories. Background chunks are identical across runs, so
-in-vs-out comparisons at the same step isolate the causal effect of exposure.
+Each unit owns fixed (step, row) slots; run k trains it iff inclusion[k, u], otherwise the slot holds
+a filler row. Run k is in stratum k * strata // fleet_size, and inclusion is balanced per stratum.
 
-Step convention: theta_s are the weights after s updates; update s consumes batch s.
-An exposure at step t is first visible in theta_{t+1}; focal lag 0 evaluates theta_t.
-"""
+theta_s are the weights after s updates; update s consumes batch s, so an exposure at step t is first
+visible in theta_{t+1}."""
 
 from __future__ import annotations
 
@@ -24,7 +20,6 @@ from .config import ProbeConfig
 from .data import EOT, TOKEN_DTYPE
 
 KINDS = ("natural", "canary")
-GROUPS = ("fleet", "heldout")
 
 
 @dataclass
@@ -53,6 +48,10 @@ class Schedule:
         h.update(np.ascontiguousarray(self.inclusion).tobytes())
         h.update(np.ascontiguousarray(self.panel_grid, dtype=np.int64).tobytes())
         h.update(np.int64(self.strata).tobytes())
+        h.update(np.ascontiguousarray(self.grid, dtype=np.int64).tobytes())
+        for s in sorted(self.focal):
+            h.update(np.array([s, len(self.focal[s])], dtype=np.int64).tobytes())
+            h.update(np.ascontiguousarray(self.focal[s], dtype=np.int64).tobytes())
         return h.hexdigest()[:16]
 
     def slots_at(self, step: int) -> pd.DataFrame:
@@ -134,8 +133,7 @@ def build_schedule(cfg: ProbeConfig, steps: int, batch_rows: int, n_probe_pool: 
 
 
 def _assign_slots(rng: np.random.Generator, unit_ids: np.ndarray, reps: np.ndarray, steps: int, batch_rows: int, cap: int) -> pd.DataFrame:
-    """Each exposure gets a step with at most `cap` probe rows; a unit's reps land on distinct steps.
-    Steps are a random permutation of a capacity-limited pool, so each exposure step is uniform marginally."""
+    """One step per exposure with at most `cap` probe rows per step; a unit's exposures land on distinct steps."""
     need = int(reps.sum())
     if need > steps * cap:
         raise ValueError(f"{need} probe slots exceed capacity {steps} steps x {cap} rows")
@@ -176,7 +174,7 @@ PANEL_MIX = (("natural", "fleet", 0.60), ("canary", "fleet", 0.15), ("natural", 
 
 
 def _panel(rng: np.random.Generator, units: pd.DataFrame, size: int) -> np.ndarray:
-    """Fixed subset evaluated every `panel_every` steps: the dense-checkpoint auditor's view."""
+    """Fixed unit subset evaluated every panel_every steps."""
     flag = np.zeros(len(units), dtype=bool)
     if not size:
         return flag
