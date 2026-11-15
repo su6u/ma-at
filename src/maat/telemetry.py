@@ -26,12 +26,24 @@ import pandas as pd
 import torch
 
 BATCH_KEYED = {"steps", "exposure"}
+EVENTS_KEPT_ON_RESUME = {"start", "resume", "end"}
+EVENTS_BATCH_KEYED = {"spike", "nonfinite"}
 
 
 def _atomic_write(path: Path, write) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     write(tmp)
     os.replace(tmp, path)
+
+
+def _json_lines(path: Path) -> list[dict]:
+    out = []
+    for ln in path.read_text().splitlines():
+        try:
+            out.append(json.loads(ln))
+        except json.JSONDecodeError:
+            continue
+    return out
 
 
 class Store:
@@ -111,11 +123,14 @@ class Store:
                 if keep.any():
                     arr = {k: v[keep] for k, v in arr.items()}
                     _atomic_write(p.with_name(f"{first:08d}-{int(arr['step'].max()):08d}.npz"), lambda q: _savez(q, arr))
-        for name in ("scalars.jsonl",):
-            f = self.dir / name
-            if f.exists():
-                lines = [ln for ln in f.read_text().splitlines() if ln and json.loads(ln)["step"] <= step]
-                _atomic_write(f, lambda p: p.write_text("".join(ln + "\n" for ln in lines)))
+        f = self.dir / "scalars.jsonl"
+        if f.exists():
+            kept = [r for r in _json_lines(f) if r["step"] <= step]
+            _atomic_write(f, lambda p: p.write_text("".join(json.dumps(r) + "\n" for r in kept)))
+        f = self.dir / "events.jsonl"
+        if f.exists():
+            kept = [r for r in _json_lines(f) if r["kind"] in EVENTS_KEPT_ON_RESUME or r["step"] <= (step - 1 if r["kind"] in EVENTS_BATCH_KEYED else step)]
+            _atomic_write(f, lambda p: p.write_text("".join(json.dumps(r) + "\n" for r in kept)))
         return changed
 
 
@@ -322,7 +337,7 @@ class WandbSink:
         if not self.run:
             return
         art = self._wandb.Artifact(name.replace("/", "-"), type="telemetry")
-        for sub in ("tables", "config.json", "env.json", "events.jsonl", "summary.json"):
+        for sub in ("tables", "config.json", "env.json", "events.jsonl", "scalars.jsonl", "summary.json"):
             p = run_dir / sub
             if p.is_dir():
                 art.add_dir(str(p), name=sub)
@@ -332,4 +347,7 @@ class WandbSink:
 
     def finish(self, exit_code: int = 0) -> None:
         if self.run:
-            self.run.finish(exit_code=exit_code)
+            try:
+                self.run.finish(exit_code=exit_code)
+            except Exception:
+                pass

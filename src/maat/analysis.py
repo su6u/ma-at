@@ -107,6 +107,13 @@ class Fleet:
         if len(set(flat)) < len(flat):
             problems.append("two strata share (model_seed, data_seed): strata are not independent trajectories")
         problems += self._check_digests()
+        corpora: dict[str, list[str]] = {}
+        for r in self.runs:
+            env = r.dir / "env.json"
+            if env.exists() and (c := json.loads(env.read_text()).get("corpus")):
+                corpora.setdefault(json.dumps(c, sort_keys=True), []).append(r.dir.name)
+        if len(corpora) > 1:
+            problems.append(f"runs trained on different corpora: {sorted(corpora.values())}")
         for table in ("grid", "panel", "focal"):
             got = {r.dir.name: tuple(np.sort(r.table(table)["step"].unique())) if len(r.table(table)) else () for r in self.runs}
             if len(set(got.values())) > 1:

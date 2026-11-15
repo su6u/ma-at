@@ -131,3 +131,40 @@ def test_panel_tokens_match_panel_stats(data_dir, tmp_path):
     assert len(set(keys)) == len(keys) == len(panel)
     means = tok["nll"].astype("float64").mean(1)
     assert abs(means - panel.loc[keys].to_numpy()).max() < 1e-2
+
+
+def test_wall_hours_accumulate_across_resume(data_dir, tmp_path):
+    import dataclasses
+
+    from maat.train import run_dir, train
+
+    broken = cfg(data_dir, str(tmp_path), max_wall_hours=0.0)
+    first = train(broken)
+    second = train(dataclasses.replace(broken, max_wall_hours=1.0))
+    assert first["status"] == "interrupted" and second["status"] == "done"
+    segs = json.loads((run_dir(broken) / "wall.json").read_text())
+    assert len(segs) == 2
+    assert second["wall_hours_total"] == pytest.approx(sum(b - a for a, b in segs) / 3600)
+    assert second["wall_hours_total"] > second["wall_hours"]
+
+
+def test_artifact_upload_failure_is_retried_on_rerun(data_dir, tmp_path, monkeypatch):
+    from maat.telemetry import WandbSink
+    from maat.train import run_dir, train
+
+    base = cfg(data_dir, str(tmp_path))
+    c = dataclasses.replace(base, telemetry=dataclasses.replace(base.telemetry, upload_artifact=True))
+    calls = []
+
+    def flaky(self, d, name):
+        calls.append(name)
+        if len(calls) == 1:
+            raise RuntimeError("upload failed")
+
+    monkeypatch.setattr(WandbSink, "artifact", flaky)
+    with pytest.raises(RuntimeError, match="upload failed"):
+        train(c)
+    summary = json.loads((run_dir(c) / "summary.json").read_text())
+    assert summary["status"] == "upload_failed" and summary["step"] == c.steps
+    assert any(json.loads(ln)["kind"] == "wandb_artifact_failed" for ln in (run_dir(c) / "events.jsonl").read_text().splitlines())
+    assert train(c)["status"] == "done" and len(calls) == 2

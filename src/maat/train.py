@@ -43,6 +43,33 @@ def lr_at(step: int, cfg: RunConfig) -> float:
     raise ValueError(o.schedule)
 
 
+class WallClock:
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.segments: list[list[float]] = json.loads(path.read_text()) if path.exists() else []
+        now = time.time()
+        self.segments.append([now, now])
+        self._write()
+
+    def _write(self) -> None:
+        tmp = self.path.with_name(f".{self.path.name}.tmp")
+        tmp.write_text(json.dumps(self.segments))
+        os.replace(tmp, self.path)
+
+    def tick(self) -> None:
+        self.segments[-1][1] = time.time()
+        self._write()
+
+    @property
+    def segment_hours(self) -> float:
+        return (self.segments[-1][1] - self.segments[-1][0]) / 3600
+
+    @property
+    def total_hours(self) -> float:
+        return sum(b - a for a, b in self.segments) / 3600
+
+
 def run_dir(cfg: RunConfig) -> Path:
     return Path(cfg.out_root) / cfg.experiment / f"r{cfg.run_index:02d}"
 
@@ -144,6 +171,7 @@ def train(cfg: RunConfig) -> dict:
     if world > 1:
         dist.barrier()
     store = Store(out, enabled=master)
+    clock = WallClock(out / "wall.json") if master else None
     corpus = Corpus.open(cfg.data_dir)
     if corpus.seq_len != cfg.model.seq_len:
         raise ValueError(f"corpus seq_len {corpus.seq_len} != model seq_len {cfg.model.seq_len}")
@@ -247,6 +275,7 @@ def train(cfg: RunConfig) -> dict:
     def save(s: int, final: bool = False) -> None:
         if master:
             store.flush()
+            clock.tick()
             (out / "ckpt").mkdir(exist_ok=True)
             tmp = ckpt_path.with_suffix(".tmp")
             torch.save({"model": raw.state_dict(), "optim": opt.state_dict(), "step": s, "spikes": spikes.state}, tmp)
@@ -341,6 +370,7 @@ def train(cfg: RunConfig) -> dict:
                 store.scalars(s + 1, logs)
             if (s + 1) % tc.flush_every == 0:
                 store.flush()
+                clock.tick()
 
         out_of_time = (time.time() - t_start) / 3600 > cfg.max_wall_hours
         halt = torch.tensor([stop["flag"] or out_of_time or status == "diverged"], device=device)
@@ -354,11 +384,18 @@ def train(cfg: RunConfig) -> dict:
 
     summary = {"status": status, "run": cfg.run_name, "step": s + 1, "wall_hours": (time.time() - t_start) / 3600}
     if master:
+        clock.tick()
+        summary["wall_hours_total"] = clock.total_hours
         summary.update({k: float(v) for k, v in trace.summary().items()})
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         store.event("end", summary["step"], status=status)
         if status == "done" and tc.upload_artifact:
-            wb.artifact(out, f"{cfg.run_name}-telemetry")
+            try:
+                wb.artifact(out, f"{cfg.run_name}-telemetry")
+            except Exception as e:
+                store.event("wandb_artifact_failed", summary["step"], error=repr(e))
+                (out / "summary.json").write_text(json.dumps({**summary, "status": "upload_failed"}, indent=2))
+                raise
         wb.finish(0 if status != "diverged" else 1)
     if world > 1:
         dist.barrier()

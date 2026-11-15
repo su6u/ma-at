@@ -456,3 +456,11 @@ def test_table_missing_from_every_run_is_flagged(fleet, tmp_path):
         analyze(exp, strides=(1,))
     with pytest.raises(ValueError, match="no seed stratum has 2 usable runs"):
         analyze(exp, strides=(1,), allow_incomplete=True)
+
+
+def test_runs_on_different_corpora_are_flagged(fleet, tmp_path):
+    exp = _copy(fleet, tmp_path)
+    for k in range(K):
+        (exp / f"r{k:02d}" / "env.json").write_text(json.dumps({"corpus": {"file_hashes": {"probe.npy": "a" if k < 3 else "b"}}}))
+    probs = Fleet.load(exp).validate()
+    assert len(probs) == 1 and probs[0].startswith("runs trained on different corpora") and "r03" in probs[0]

@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 
@@ -30,3 +32,19 @@ def test_truncate_mid_part(tmp_path):
     st.truncate_after(1000)
     assert read_table(tmp_path, "exposure")["step"].tolist() == [998, 999]
     assert read_table(tmp_path, "focal")["step"].tolist() == [999, 1000]
+
+
+def test_truncate_tolerates_partial_last_line_and_trims_events(tmp_path):
+    st = Store(tmp_path)
+    for step, kind in ((0, "start"), (500, "checkpoint"), (700, "spike"), (999, "spike"), (1000, "spike"), (1000, "checkpoint"), (1250, "fingerprint"), (1500, "checkpoint")):
+        st.event(kind, step)
+    with open(tmp_path / "events.jsonl", "a") as f:
+        f.write('{"t": 1, "step": 17, "ki')
+    st.scalars(900, {"a": 1.0})
+    st.scalars(1100, {"a": 2.0})
+    with open(tmp_path / "scalars.jsonl", "a") as f:
+        f.write('{"step": 12')
+    st.truncate_after(1000)
+    ev = [(json.loads(ln)["kind"], json.loads(ln)["step"]) for ln in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert ev == [("start", 0), ("checkpoint", 500), ("spike", 700), ("spike", 999), ("checkpoint", 1000)]
+    assert [json.loads(ln)["step"] for ln in (tmp_path / "scalars.jsonl").read_text().splitlines()] == [900]
