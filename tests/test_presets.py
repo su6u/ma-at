@@ -29,3 +29,11 @@ def test_experiment_registry(monkeypatch):
     noise = launches("e0-noise")
     assert [lc.cfg.experiment for lc in replay] == ["e0-replay-m125"] * 2
     assert all(r.cfg.deterministic and dataclasses.replace(r.cfg, experiment=n.cfg.experiment) == n.cfg for r, n in zip(replay, noise[:2], strict=True))
+
+
+def test_fleets_measure_every_placebo_lag():
+    from maat.analysis import PLACEBO_LAGS
+    from maat.experiments import launches
+
+    for name in ("e0-noise", "e1-core", "e2-m350", "e2-m1b"):
+        assert set(PLACEBO_LAGS) <= set(launches(name)[0].cfg.probe.focal_lags), name

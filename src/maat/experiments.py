@@ -1,9 +1,4 @@
-"""Experiment registry. Each experiment is a list of runs sharing one exposure schedule.
-
-Regime: ~50M tokens per run, single epoch, 24k optimizer steps of 4 x 512 tokens, at most one
-probe row per step. Models are over-parameterized relative to data on purpose (stronger traces);
-results are an upper bound on leakage, not a model of compute-optimal pretraining.
-"""
+"""Experiment registry. Each experiment is a list of runs sharing one exposure schedule."""
 
 from __future__ import annotations
 
@@ -26,7 +21,7 @@ LR = {"m30": 6e-4, "m125": 3e-4, "m350": 2e-4, "m1b": 1.5e-4}
 
 
 def beta2_for(tokens_per_step: int, ref_beta2: float = 0.95, ref_tokens: int = 512 * 1024) -> float:
-    """Hold the second-moment half-life fixed in tokens (Marek et al. 2025, arXiv:2507.07101)."""
+    """beta2 with the same second-moment half-life in tokens as ref_beta2 at ref_tokens per step."""
     half_life = ref_tokens * math.log(0.5) / math.log(ref_beta2)
     return round(0.5 ** (tokens_per_step / half_life), 6)
 
@@ -37,7 +32,7 @@ PROBE = ProbeConfig(
     n_canary=1024,
     n_heldout=4096,
     fleet_size=8,
-    focal_lags=(0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192),
+    focal_lags=(-256, -16, -1, 0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192),  # lags <= 0 are placebos
     grid_every=500,
     panel_size=512,
     panel_every=10,
@@ -48,7 +43,6 @@ PROBE = ProbeConfig(
 @dataclass(frozen=True)
 class Launch:
     cfg: RunConfig
-    gpus: int = 1
 
 
 def _base(name: str, size: str, fleet: int, steps: int = STEPS, probe: ProbeConfig = PROBE, strata: int = 1, **kw) -> RunConfig:
@@ -104,8 +98,8 @@ def smoke(out_root: str, data_dir: str) -> list[Launch]:
 
 
 def _noise() -> list[Launch]:
-    """Noise floor at the core config, 6k steps. r00/r01: deterministic replay (fingerprints must match).
-    r02: nondeterministic kernels. r03/r04: data-order / init seed. r05: other inclusion row. r06: torch.compile."""
+    """Noise floor, 6k steps. r00/r01 deterministic replay, r02 nondeterministic kernels,
+    r03/r04 data-order and init seed, r05 other inclusion row, r06 torch.compile."""
     probe = replace(PROBE, reps={1: 2048, 4: 256}, n_canary=256, n_heldout=1024, panel_size=256, focal_lags=tuple(x for x in PROBE.focal_lags if x <= 4096))
     cfg = replace(_base("e0-noise-m125", "m125", fleet=2, steps=6000, probe=probe), compile=False)
     det = replace(cfg, deterministic=True)
@@ -125,7 +119,7 @@ PROBE_E2 = replace(PROBE, panel_size=256, panel_every=20, grid_every=1000)
 
 
 def _replay() -> list[Launch]:
-    """Deterministic replay pair (E0 r00/r01) for checking the noise floor on a second GPU type."""
+    """Deterministic replay pair of e0-noise r00/r01."""
     return [Launch(replace(lc.cfg, experiment="e0-replay-m125")) for lc in _noise()[:2]]
 
 
@@ -133,8 +127,7 @@ LR_MULTS = (0.5, 1.0, 2.0)
 
 
 def _lr_sweep() -> list[Launch]:
-    """LR sanity: 3 LRs (0.5x, 1x, 2x the preset) per size, 3k steps with WSD (decay over the last 20%),
-    minimal probes. Decision rule in lrcheck.lr_report."""
+    """0.5x, 1x and 2x the preset LR per size, 3k steps, WSD schedule, minimal probes."""
     probe = ProbeConfig(reps={1: 256}, n_canary=0, n_heldout=64, fleet_size=2, focal_lags=(0, 1, 2, 4, 8), grid_every=1000, panel_size=0)
     tele = replace(TELEMETRY, snapshot_every=0, ckpt_every=1000)
     out = []
