@@ -56,6 +56,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("exp_dir")
     p.add_argument("--wandb", action="store_true")
     p.add_argument("--include-flagged", action="store_true", help="sensitivity analysis: keep near-duplicate units")
+    p.add_argument("--allow-incomplete", action="store_true", help="analyze a fleet that fails the completeness check; primary gates become not evaluable")
 
     p = sub.add_parser("overlap", help="near-duplicate check of probe units against training text")
     p.add_argument("experiment")
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> None:
         from .analysis import analyze
         from .report import log_to_wandb, write_report
 
-        res = analyze(a.exp_dir, include_flagged=a.include_flagged)
+        res = analyze(a.exp_dir, include_flagged=a.include_flagged, allow_incomplete=a.allow_incomplete)
         out = Path(a.exp_dir) / ("analysis_with_flagged" if a.include_flagged else "analysis")
         print(write_report(res, out, Path(a.exp_dir).name))
         if a.wandb:
