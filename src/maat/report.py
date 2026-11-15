@@ -102,11 +102,32 @@ def write_report(res: dict[str, pd.DataFrame], out: Path, title: str) -> Path:
     dcols = [c for c in d1.columns if c.startswith(("changepoint/", "matched/")) and not c.endswith(("_lo", "_hi"))]
     dsum = d1.groupby("calibration")[dcols + ["chance_exact"]].mean().reset_index()
     ir = res["impulse"][res["impulse"]["stat"] == "nll"][["kind", "lag", "effect", "lo", "hi", "d_prime", "n_units"]]
+    d1x = d1[d1["calibration"] == "ref_xseed"] if "ref_xseed" in set(d1["calibration"]) else d1
+    p2 = d1x[["run", "stratum", "calibration", "interval", "n_members", "changepoint/acc", "changepoint/acc_lo", "changepoint/acc_hi", "changepoint/acc_null_p95"]]
+    p3 = mem[(mem["stat"] == "nll") & (mem["kind"] == "natural") & (mem["reps"] == 1) & (mem["score"] == "ref_xseed") & (mem["age_bin"].isin(["all", "last10pct"]))]
+    p3 = p3[["run", "age_bin", "n_pos", "n_neg", "auc", "auc_lo", "auc_hi", "tpr@0.01"]].sort_values(["age_bin", "run"])
 
     md = [
         f"# {title}",
         "",
         "Effects are loss(in) - loss(out) in nats; negative = trace. CIs are 95% bootstrap over units.",
+        "",
+        "## Fleet completeness",
+        ("**INCOMPLETE FLEET: primary gates are not evaluable.**\n\n" + _md(res["fleet_check"]))
+        if len(res.get("fleet_check", []))
+        else "complete: every inclusion row has one finished run; background digests agree within strata",
+        "",
+        "## Primary endpoints (each check counted separately; pass = None means not evaluable, which is a failure)",
+        _md(res["primary"]) if "primary" in res else "n/a",
+        "",
+        "## Secondary endpoints (Holm-corrected family)",
+        _md(res["secondary"]) if "secondary" in res and len(res["secondary"]) else "n/a",
+        "",
+        "## S6: single-run DiD CI overlaps the fleet CI (lags 1-64)",
+        _md(res["did_agreement"]) if "did_agreement" in res and len(res["did_agreement"]) else "n/a",
+        "",
+        "## Near-duplicate check",
+        _md(res["overlap"]) if "overlap" in res else "n/a",
         "",
         "## Decay summary (nll)",
         _md(res["decay"]),
@@ -119,7 +140,11 @@ def write_report(res: dict[str, pd.DataFrame], out: Path, title: str) -> Path:
         "![](impulse_phase.png)",
         "",
         "## Decay fits (balanced cohort; half-life to 50% of the first post-exposure trace)",
-        _md(res["decay_fits"][[c for c in ("kind", "axis", "model", "delta_aic", "half_life", "half_life_lo", "half_life_hi", "c", "k", "cohort_units") if c in res["decay_fits"].columns]])
+        _md(
+            res["decay_fits"][
+                [c for c in ("kind", "axis", "model", "delta_aic", "delta_aic_obs", "half_life", "half_life_lo", "half_life_hi", "c", "k", "cohort_units") if c in res["decay_fits"].columns]
+            ]
+        )
         if "decay_fits" in res and len(res["decay_fits"])
         else "n/a",
         "",
@@ -146,17 +171,21 @@ def write_report(res: dict[str, pd.DataFrame], out: Path, title: str) -> Path:
         "",
         _md(dsum),
         "",
+        "### P2 per run (finest interval)",
+        _md(p2),
+        "",
+        "### P3 per run (final checkpoint, ref_xseed, DeLong 95% CI)",
+        _md(p3) if len(p3) else "n/a",
+        "",
         "## Bits of order recovered (permutation-corrected MI, pooled over runs, finest interval)",
         _md(res["dating_pooled_mi"]),
         "",
         "## A/A test (pseudo-exposed heldout units; everything must be null)",
         _md(res["aa_impulse"]) if "aa_impulse" in res else "n/a",
         "",
-        _md(res["aa_dating"].groupby("calibration")[[c for c in res["aa_dating"].columns if c.endswith(("/acc", "/acc_null_p95", "/mi_corrected", "/detect_auc"))]].mean().reset_index())
-        if "aa_dating" in res
-        else "",
+        _md(res["aa_dating"][["run", "calibration"] + [c for c in res["aa_dating"].columns if c.endswith(("/acc", "/acc_null_p95", "/mi_corrected", "/detect_auc"))]]) if "aa_dating" in res else "",
         "",
-        _md(res["aa_membership"].groupby("score")[["auc", "tpr@0.01"]].mean().reset_index()) if "aa_membership" in res else "",
+        _md(res["aa_membership"][["run", "score", "n_pos", "n_neg", "auc", "auc_lo", "auc_hi", "tpr@0.01"]]) if "aa_membership" in res else "",
         "",
         "## Multi-exposure recall",
         _md(res["multi_exposure"].groupby("reps")[["recall", "chance"]].mean().reset_index()),
