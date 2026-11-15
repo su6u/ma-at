@@ -1,10 +1,7 @@
-"""External validation on Pythia: per-document exposure dating from the public checkpoints.
+"""Exposure dating on Pythia checkpoints.
 
-Data: EleutherAI/pile-{standard,deduped}-pythia-preshuffled, raw uint16 rows of 2049 tokens,
-21 shards of 30e9 bytes (last one shorter). Step s consumes rows [1024 s, 1024 (s + 1)).
-The standard models train for < 1 epoch, so each row is seen once (content may still repeat in the Pile).
-At checkpoint c every row with step >= c is unseen, which supplies a same-distribution null at each interval.
-"""
+Data: EleutherAI/pile-{standard,deduped}-pythia-preshuffled, uint16 rows of 2049 tokens in 21 shards
+of 3e10 bytes. Step s consumes rows [1024 s, 1024 (s + 1)); rows with step >= c are unseen at checkpoint c."""
 
 from __future__ import annotations
 
@@ -26,7 +23,9 @@ CHECKPOINTS = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512] + list(range(1000, TOTA
 
 
 def _shard_path(repo: str, i: int) -> str:
-    return f"datasets/{repo}/document-{i:05d}-of-00020.bin"
+    if not 0 <= i < N_SHARDS:
+        raise IndexError(f"shard {i} outside 0..{N_SHARDS - 1}")
+    return f"datasets/{repo}/document-{i:05d}-of-{N_SHARDS - 1:05d}.bin"
 
 
 def read_rows(row_ids: np.ndarray, repo: str = "EleutherAI/pile-standard-pythia-preshuffled") -> np.ndarray:
@@ -110,8 +109,7 @@ def load_matrix(out_dir: Path, stat: str = "nll") -> tuple[np.ndarray, np.ndarra
 
 
 def event_study(ck: np.ndarray, M: np.ndarray, exposure: np.ndarray, max_lag: int = 40) -> pd.DataFrame:
-    """Per-interval loss change of exposed rows minus the median change of rows still unseen at both ends,
-    aligned on the interval containing the exposure. Lag 0 = the exposure interval; negative lags are placebos."""
+    """Per-interval loss change of exposed rows minus the median change of still-unseen rows, by lag in intervals (negative lags are placebos)."""
     D = np.diff(M, axis=1)
     lo, hi = ck[:-1], ck[1:]
     exp_i = np.searchsorted(ck, exposure, side="right") - 1
@@ -132,7 +130,7 @@ def event_study(ck: np.ndarray, M: np.ndarray, exposure: np.ndarray, max_lag: in
 
 
 def date_rows(ck: np.ndarray, M: np.ndarray, exposure: np.ndarray) -> dict:
-    """Blind change-point dating on the 1000-step checkpoint grid, using per-interval unseen-row nulls."""
+    """Change-point dating on the 1000-step checkpoint grid with per-interval unseen-row nulls."""
     keep = ck >= 1000
     ck, M = ck[keep], M[:, keep]
     D = np.diff(M, axis=1)
@@ -149,10 +147,12 @@ def date_rows(ck: np.ndarray, M: np.ndarray, exposure: np.ndarray) -> dict:
     pred = np.argmin(np.where(np.isfinite(Z), Z, np.inf), 1)
     from scipy import stats as sps
 
-    from .stats import mean_ci, mutual_information_bits
+    from .analysis import N_PERM, mi_coarse, mi_corrected
+    from .stats import mean_ci, permutation_null
 
     p, t = pred[valid], true_i[valid]
     acc, lo, hi_ = mean_ci((p == t).astype(float))
+    null = permutation_null(lambda y: float((p == y).mean()), t, n=N_PERM)
     return {
         "n": int(valid.sum()),
         "n_intervals": D.shape[1],
@@ -160,7 +160,9 @@ def date_rows(ck: np.ndarray, M: np.ndarray, exposure: np.ndarray) -> dict:
         "acc_lo": lo,
         "acc_hi": hi_,
         "chance": 1 / D.shape[1],
+        "acc_null_p95": float(np.quantile(null, 0.95)),
         "acc_pm1": float((np.abs(p - t) <= 1).mean()),
         "spearman": float(sps.spearmanr(p, t).statistic),
-        "mi_bits": mutual_information_bits(p, t),
+        **mi_corrected(p, t),
+        **mi_coarse(p, t, D.shape[1]),
     }

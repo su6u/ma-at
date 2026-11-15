@@ -176,7 +176,7 @@ def _pythia_eval(a) -> None:
         np.save(out / "tokens.npy", read_rows(df["row_id"].to_numpy()))
         df.to_parquet(idx)
     tokens = np.load(out / "tokens.npy")
-    evaluate_checkpoints(a.model, tokens, CHECKPOINTS, out / a.model.split("/")[-1], torch.device("cuda"))
+    evaluate_checkpoints(a.model, tokens, CHECKPOINTS, out / a.model.split("/")[-1], torch.device("cuda" if torch.cuda.is_available() else "cpu"))
 
 
 def _pythia_analyze(a) -> None:
